@@ -2,7 +2,7 @@
 
 Een ESPHome-config voor een LED-matrix van 29x5 WS2812-leds op een ESP32-S3. Het display is een rode klok die automatisch wisselt naar deurmeldingen met animaties, een thermometer met de buitentemperatuur en in de decembermaand een kerstboom met sneeuw. Alles wordt aangestuurd via Home Assistant.
 
-![Voorbeeld van het display](docs/display-preview.gif)
+![Voorbeeld van het display](display-preview.gif)
 
 > **Let op:** de GIF is een simulatie en geen foto van het echte display. De letters zijn getekend in een eigen 3x5-pixelfont (dus iets anders dan `cg-pixel-4x5.ttf`), de ledgloed is een benadering en de tijden zijn ingekort zodat alle schermen snel te zien zijn. De tijd en temperaturen zijn voorbeeldwaarden.
 
