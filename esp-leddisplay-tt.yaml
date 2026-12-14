@@ -1,0 +1,290 @@
+# ESP32-S3 LED-matrix klok (29x5 WS2812) met deurmeldingen en thermometer
+# Zie README.md voor uitleg, bedrading en aanpassingen.
+
+esphome:
+  name: esp-leddisplay-tt
+  friendly_name: esp-leddisplay-tt
+
+esp32:
+  board: dfrobot_firebeetle2_esp32s3 # Has the same flash and PSRAM
+  framework:
+    type: arduino
+    version: recommended
+
+logger:
+
+api:
+
+ota:
+  platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  manual_ip:
+    static_ip: 192.168.111.235
+    gateway: 192.168.111.1
+    subnet: 255.255.255.0
+    dns1: 192.168.111.1
+  ap:
+    ssid: "esp-leddisplay-tt"
+    password: !secret wifi_hotspot_password
+
+captive_portal:
+
+i2c:
+  - id: bus_a
+    frequency: 200kHz
+    sda: GPIO6
+    scl: GPIO7
+
+time:
+  - platform: homeassistant
+    id: esptime
+
+light:
+  # De fysieke ledstrip (intern, niet zichtbaar in Home Assistant)
+  - platform: esp32_rmt_led_strip
+    chipset: WS2812
+    channel_colors: GRB
+    pin: GPIO42
+    num_leds: 145
+    name: "led_matrix"
+    id: led_matrix_light
+    default_transition_length: 0s
+    color_correct: [50%, 50%, 50%]
+    restore_mode: ALWAYS_ON
+    internal: true
+  # Helderheidsregeling voor de klok (zichtbaar in Home Assistant)
+  - platform: rgb
+    name: "Matrix Color"
+    id: matrixcolor
+    default_transition_length: 0s
+    red: output_red
+    green: output_green
+    blue: output_blue
+    restore_mode: ALWAYS_ON
+    on_turn_on:
+      light.turn_on: led_matrix_light
+    on_turn_off:
+      light.turn_off: led_matrix_light
+
+font:
+  - file: "cg-pixel-4x5.ttf"
+    id: my_font1
+    size: 5
+
+output:
+  - platform: template
+    id: output_red
+    type: float
+    write_action:
+      lambda: ;
+  - platform: template
+    id: output_green
+    type: float
+    write_action:
+      lambda: ;
+  - platform: template
+    id: output_blue
+    type: float
+    write_action:
+      lambda: ;
+
+sensor:
+  - platform: aht10
+    variant: AHT20
+    i2c_id: bus_a
+    temperature:
+      id: temperature
+      name: "Temperature"
+    humidity:
+      id: humidity
+      name: "Humidity"
+    update_interval: 30s
+
+  - platform: homeassistant
+    id: buiten_temp
+    entity_id: sensor.achtertuin_buitentemperatuur
+
+# Zonder name zijn deze automatisch intern (niet zichtbaar in HA)
+binary_sensor:
+  - platform: homeassistant
+    id: voordeur
+    entity_id: binary_sensor.voordeur_aqara_contact
+  - platform: homeassistant
+    id: garagedeur
+    entity_id: binary_sensor.garage_garagedeur_aqara_contact
+  - platform: homeassistant
+    id: deurbel
+    entity_id: input_boolean.deurbel_1min
+
+display:
+  - platform: addressable_light
+    id: led_matrix_display
+    addressable_light_id: led_matrix_light
+    width: 29
+    height: 5
+    pixel_mapper: |-
+      if (x % 2 == 0) {
+        return (x * 5) + y;
+      }
+      return (x * 5) + (4 - y);
+    update_interval: 50ms
+    lambda: |-
+      auto t = id(esptime).now();
+      auto values = id(matrixcolor).current_values;
+      uint32_t ms = millis();
+
+      // Nachtstand: 23:00 - 07:00 op 25%
+      bool nacht = t.is_valid() && (t.hour >= 23 || t.hour < 7);
+      float fa = nacht ? 0.25f : 1.0f;                     // meldingen
+      float f = values.get_brightness() * fa;              // klok en info
+
+      // Hulpfuncties
+      auto px = [&](int x, int y, Color c) { it.draw_pixel_at(x, y, c); };
+      auto sc = [](Color c, float k) {
+        return Color((uint8_t)(c.r * k), (uint8_t)(c.g * k), (uint8_t)(c.b * k));
+      };
+
+      Color basis((uint8_t)(255 * f), 0, 0);               // klok altijd rood
+      Color rood   = sc(Color(255, 0, 0), fa);
+      Color geel   = sc(Color(255, 190, 0), fa);
+      Color groen  = sc(Color(0, 255, 0), fa);
+      Color oranje = sc(Color(255, 80, 0), fa);
+
+      // Temperatuurkleur: koud blauw, aangenaam groen, warm oranje
+      auto tk = [&](float v) {
+        if (v < 5) return sc(Color(80, 140, 255), f);
+        if (v < 15) return sc(Color(0, 200, 220), f);
+        if (v < 24) return sc(Color(0, 220, 80), f);
+        return sc(Color(255, 120, 0), f);
+      };
+
+      // Wachten op tijdsynchronisatie
+      if (!t.is_valid()) {
+        it.print(14, 0, id(my_font1), basis, TextAlign::TOP_CENTER, "...");
+        return;
+      }
+
+      // ---------- Deurbel ----------
+      if (id(deurbel).state) {
+        static const char *bell[4] = {"..#..", ".###.", ".###.", "#####"};
+        static const int swing[4] = {0, 1, 0, -1};
+        int frame = (ms / 200) % 4;
+        int s = swing[frame];
+        Color c = (frame % 2) ? geel : rood;
+
+        for (int y = 0; y < 4; y++)
+          for (int x = 0; x < 5; x++)
+            if (bell[y][x] == '#') px(2 + x, y, c);
+        px(4 + s, 4, c);                       // klepel
+
+        if (frame % 2 == 0) {                  // geluidsgolven
+          for (int y = 1; y <= 3; y++) {
+            px(0, y, c);
+            px(8, y, c);
+          }
+        }
+        it.print(10, 0, id(my_font1), c, "Bel");
+        return;
+      }
+
+      // ---------- Voordeur ----------
+      if (id(voordeur).state) {
+        static const int leaf[12] = {3, 3, 3, 2, 1, 1, 1, 1, 1, 2, 3, 3};
+        int w = leaf[(ms / 200) % 12];
+
+        it.rectangle(1, 0, 5, 5, rood);        // kozijn
+        for (int x = 0; x < w; x++)            // deurblad (binnenruimte 3x3)
+          for (int y = 1; y <= 3; y++)
+            px(2 + x, y, oranje);
+        if (w >= 2) px(2 + w - 1, 2, groen);   // deurklink
+
+        it.print(8, 0, id(my_font1), rood, "Voor");
+        return;
+      }
+
+      // ---------- Garagedeur ----------
+      if (id(garagedeur).state) {
+        if ((ms / 2500) % 2 == 1) {
+          it.print(0, 0, id(my_font1), rood, "Garage");
+          return;
+        }
+        static const int hoogte[12] = {4, 3, 2, 1, 0, 0, 0, 1, 2, 3, 4, 4};
+        int h = hoogte[(ms / 200) % 12];
+
+        for (int x = 8; x <= 20; x++) px(x, 0, rood);   // bovenbalk
+        for (int y = 0; y < 5; y++) {                   // stijlen
+          px(8, y, rood);
+          px(20, y, rood);
+        }
+        for (int y = 1; y <= h; y++)                    // poort (rolt omhoog)
+          for (int x = 9; x <= 19; x++) px(x, y, oranje);
+        return;
+      }
+
+      // ---------- Wisselend scherm (seconde in de minuut) ----------
+      int sec = t.second;
+
+      // Kerstboom, 1 december t/m 6 januari: 10 seconden per 5 minuten
+      bool kerst = (t.month == 12) || (t.month == 1 && t.day_of_month <= 6);
+      if (kerst && (t.minute % 5 == 0) && sec >= 30 && sec < 40) {
+        static const char *tree[5] = {"...Y...", "..GGG..", ".GGGGG.", "GGGGGGG", "...B..."};
+        static const int lx[5] = {3, 2, 4, 1, 5};
+        static const int ly[5] = {1, 2, 2, 3, 3};
+        static const int zx[10] = {0, 2, 4, 6, 8, 20, 22, 24, 26, 28};
+        static const int zp[10] = {0, 3, 5, 1, 4, 2, 6, 0, 3, 5};
+        int x0 = 11;
+        int frame = (ms / 300) % 3;
+        Color wit = sc(Color(255, 255, 255), fa);
+
+        // Sneeuw eerst, de boom komt eroverheen
+        for (int i = 0; i < 10; i++) {
+          int y = (int) ((ms / 180 + zp[i]) % 7);
+          if (y < 5) px(zx[i], y, (i % 2) ? sc(Color(120, 120, 200), fa) : wit);
+        }
+
+        // Boom
+        for (int y = 0; y < 5; y++)
+          for (int x = 0; x < 7; x++) {
+            char ch = tree[y][x];
+            if (ch == 'Y') px(x0 + x, y, (frame % 2) ? geel : wit);
+            else if (ch == 'G') px(x0 + x, y, sc(Color(0, 200, 0), fa));
+            else if (ch == 'B') px(x0 + x, y, sc(Color(160, 60, 0), fa));
+          }
+
+        // Knipperende lampjes
+        Color lampjes[3] = {rood, sc(Color(80, 120, 255), fa), wit};
+        for (int i = 0; i < 5; i++) px(x0 + lx[i], ly[i], lampjes[(frame + i) % 3]);
+        return;
+      }
+
+      // Buiten: thermometer + temperatuur
+      if (sec >= 50 && sec < 55 && id(buiten_temp).has_state()) {
+        float temp = id(buiten_temp).state;
+        Color c = tk(temp);
+        Color glas = sc(Color(110, 110, 130), f);        // glazen buis
+
+        // Kwikniveau: -5 °C = leeg, 25 °C = vol (0 t/m 4 pixels in de buis)
+        float p = std::max(0.0f, std::min(1.0f, (temp + 5.0f) / 30.0f));
+        int niveau = (int) roundf(p * 4.0f);
+
+        for (int y = 0; y < 4; y++) {
+          px(2, y, glas);                                // buis: linkerkant
+          px(4, y, glas);                                // buis: rechterkant
+          if (y >= 4 - niveau) px(3, y, c);              // kwik, van onderaf gevuld
+        }
+        for (int x = 2; x <= 4; x++) px(x, 4, c);        // bol
+
+        it.printf(28, 0, id(my_font1), c, TextAlign::TOP_RIGHT, "%.1f", temp);
+        return;
+      }
+
+      // ---------- Standaard: klok met knipperende dubbele punt ----------
+      it.printf(4, 0, id(my_font1), basis, TextAlign::TOP_LEFT, "%02d", t.hour);
+      it.printf(16, 0, id(my_font1), basis, TextAlign::TOP_LEFT, "%02d", t.minute);
+      if (t.second % 2) {
+        px(14, 1, basis);
+        px(14, 3, basis);
+      }
