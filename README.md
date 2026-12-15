@@ -154,6 +154,3 @@ De temperatuur en luchtvochtigheid van de AHT20 worden alleen aan Home Assistant
 | Build geeft een fout over `draw_pixel_at` | In nieuwere ESPHome-versies heeft die functie een kleur als derde argument nodig. De config gebruikt daarom de hulpfunctie `px` |
 | Waarschuwing over `neopixelbus` of `rgb_order` | Dit zijn verouderde opties. Deze config gebruikt de nieuwe `esp32_rmt_led_strip` met `channel_colors` |
 
-## Licentie
-
-Nog niet gekozen. Voeg een `LICENSE`-bestand toe naar keuze (bijvoorbeeld MIT) voordat je de repo publiek maakt.
